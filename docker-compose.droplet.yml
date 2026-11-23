@@ -1,0 +1,17 @@
+# turbulent.net droplet only. Selected on that host by this line in /srv/anginx/.env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.droplet.yml
+# The backends there live on networks owned by other stacks (matrix/chat/web on
+# `edge`, voicecom on `voicecom_voice`). Without these the container comes back
+# from a recreate on app_network alone and those vhosts return 502.
+services:
+  anginx:
+    networks:
+      - app_network
+      - edge
+      - voicecom_voice
+
+networks:
+  edge:
+    external: true
+  voicecom_voice:
+    external: true
