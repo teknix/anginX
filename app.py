@@ -306,6 +306,10 @@ def create_app(config=None):
     # by the client, so a heartbeat that omits the flag can't open a LAN service to the internet.
     # Env list plus <CERTS_DIR>/lan-only-domains, re-read on every registration (no restart).
     app.config['ANGINX_LAN_ONLY_DOMAINS'] = os.environ.get('ANGINX_LAN_ONLY_DOMAINS', '')
+    # Domains fronted by Cloudflare orange-cloud (conf.base/_cf_only.conf). Direct internet
+    # hits bypassing Cloudflare get 403; CF-Connecting-IP is forwarded only on these vhosts
+    # and stripped on non-CF vhosts so direct callers cannot spoof client IPs.
+    app.config['ANGINX_CF_ONLY_DOMAINS'] = os.environ.get('ANGINX_CF_ONLY_DOMAINS', '')
 
     if config:
         app.config.update(config)
@@ -315,18 +319,25 @@ def create_app(config=None):
     app.config['_last_seen'] = {d: time.monotonic() for d in app.config['_registry']}
     app.config['_lock'] = threading.Lock()  # serializes conf write + reload across threads
 
-    def lan_only_domains():
-        names = app.config['ANGINX_LAN_ONLY_DOMAINS'].replace(',', ' ').split()
-        path = os.path.join(app.config['CERTS_DIR'], 'lan-only-domains')
+    def _domain_list(env_key, filename):
+        names = app.config[env_key].replace(',', ' ').split()
+        path = os.path.join(app.config['CERTS_DIR'], filename)
         try:
             with open(path) as f:
                 names += f.read().replace(',', ' ').split()
         except OSError:
             pass
-        return {n.strip().lower() for n in names if n.strip()}
+        return {n.strip().lower() for n in names if n.strip() and not n.strip().startswith('#')}
+
+    def lan_only_domains():
+        return _domain_list('ANGINX_LAN_ONLY_DOMAINS', 'lan-only-domains')
+
+    def cf_only_domains():
+        return _domain_list('ANGINX_CF_ONLY_DOMAINS', 'cf-only-domains')
 
     def key_ok(provided):
-        return hmac.compare_digest(provided or '', app.config['ANGINX_API_KEY'])
+        expected = app.config['ANGINX_API_KEY']
+        return bool(expected) and hmac.compare_digest(provided or '', expected)
 
     def bearer_key():
         auth = request.headers.get('Authorization', '')
@@ -398,6 +409,11 @@ def create_app(config=None):
 
         conf_base = app.config['CONF_BASE']
         lan = lan or domain in lan_only_domains()
+        cf_only = (not lan) and (domain in cf_only_domains())
+        cf_directives = (
+            f"    include {conf_base}/_cf_only.conf;\n"
+            f"    proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;\n"
+        ) if cf_only else '    proxy_set_header CF-Connecting-IP "";\n'
 
         if multi:
             header = (
@@ -411,6 +427,7 @@ def create_app(config=None):
                 )
             proxy_location = (
                 f"    include {conf_base}/_proxy.conf;\n"
+                f"{cf_directives}"
                 f"    resolver 127.0.0.11 valid=10s;\n"
             ) + "".join(
                 _render_location(conf_base, p['path'], p['host'], p['port'], p['ws'], p['sse'], lan)
@@ -423,6 +440,7 @@ def create_app(config=None):
             )
             proxy_location = (
                 f"    include {conf_base}/_proxy.conf;\n"
+                f"{cf_directives}"
                 f"    resolver 127.0.0.11 valid=10s;\n"
             ) + _render_location(conf_base, '/', host, port_int, ws, sse, lan)
 

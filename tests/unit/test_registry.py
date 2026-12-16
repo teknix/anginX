@@ -325,6 +325,28 @@ class TestReaper:
         assert '_lan_only.conf;' not in open(os.path.join(conf_d, 'a.a.1.com.conf')).read()
         assert '_lan_only.conf;' in open(os.path.join(conf_d, 'b.b.1.com.conf')).read()
 
+    def test_cf_only_domain_file_enforced_and_non_cf_strips_header(self, tmp_path):
+        client, app, conf_d = make_app(tmp_path)
+        with open(tmp_path / 'certs' / 'cf-only-domains', 'w') as f:
+            f.write('# proxied\na.1.com\n')
+        with patch('subprocess.run'):
+            r1 = post_register(client, domain='a.1.com', name='cfapp')
+            r2 = post_register(client, domain='b.1.com', name='directapp')
+        assert r1.status_code == 200 and r2.status_code == 200
+        cf_conf = open(os.path.join(conf_d, 'cfapp.a.1.com.conf')).read()
+        direct_conf = open(os.path.join(conf_d, 'directapp.b.1.com.conf')).read()
+        assert '_cf_only.conf;' in cf_conf
+        assert 'proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;' in cf_conf
+        assert '_cf_only.conf;' not in direct_conf
+        assert 'proxy_set_header CF-Connecting-IP "";' in direct_conf
+
+    def test_empty_api_key_fails_closed(self, tmp_path):
+        client, app, _ = make_app(tmp_path)
+        app.config['ANGINX_API_KEY'] = ''
+        r = client.post('/new', data=json.dumps({'domain': 'a.1.com', 'port': 8080, 'name': 'x'}),
+                        content_type='application/json')
+        assert r.status_code == 401
+
 
 def post_register_paths(client, domain='app.1.com', name='voicecom', paths=None, lan_only=None):
     if paths is None:
